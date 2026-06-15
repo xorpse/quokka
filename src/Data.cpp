@@ -122,16 +122,10 @@ Data Data::Make(ea_t addr, uint32_t size) {
       data.target_tuid = ExportArray(tinf);
       break;
 
-    case TYPE_STR:  // String literal, No tinfo_t available
-      if (guess_tinfo(&tinf, addr) > 0) {
-        data.target_tuid = ExportArray(tinf);
-      } else {
-        QLOGE << absl::StrFormat(
-            "Couldn't recover the tinfo_t from the string literal at address "
-            "0x%08llx. Marking it as TYPE_UNK",
-            addr);
-        data.base_type = TYPE_UNK;
-      }
+    case TYPE_STR:
+      // Untyped data of known size (TYPE_UNK + data.size), not a char array,
+      // to match the Ghidra exporter so string databases stay comparable.
+      data.base_type = TYPE_UNK;
       break;
 
     case TYPE_ALIGN:

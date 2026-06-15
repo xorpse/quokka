@@ -66,6 +66,16 @@ static constexpr Quokka::EdgeType GetEdgeType(size_t out_degree) {
   }
 }
 
+// Index of the flow-chart block whose range contains `ea`, or -1 if none.
+static int NodeContaining(const qflow_chart_t& chart, ea_t ea) {
+  for (int i = 0; i < chart.node_qty(); ++i) {
+    const qbasic_block_t& block = chart.blocks[i];
+    if (ea >= block.start_ea && ea < block.end_ea)
+      return i;
+  }
+  return -1;
+}
+
 Function::Function(func_t* func_p) {
   assert(func_p != nullptr);
 
@@ -132,8 +142,10 @@ void Function::ExportPrototype(ea_t addr) {
 void Function::ExportBody(func_t* func_p) {
   assert(func_p != nullptr);
 
+  // FC_CALL_ENDS makes call instructions terminate basic blocks, matching the
+  // Ghidra SimpleBlockModel so both backends produce the same block layout.
   qflow_chart_t flow_chart("", func_p, this->start_addr, func_p->end_ea,
-                           FC_NOEXT);
+                           FC_NOEXT | FC_CALL_ENDS);
   assert(!flow_chart.blocks.empty() &&
          "Cannot export body of an imported function");
 
@@ -193,7 +205,15 @@ void Function::ExportBody(func_t* func_p) {
     graph_layout = false;
   }
 
-  assert(!graph_layout || flow_chart.node_qty() == graph->node_qty());
+  // The disassembly graph follows IDA's default model (calls do not end a
+  // block), so its nodes line up with a non-call-split flow chart rather than
+  // `flow_chart`. Build that companion chart to recover each block's position
+  // from the graph node that contains its start address.
+  qflow_chart_t layout_chart;
+  if (graph_layout) {
+    layout_chart.create("", func_p, this->start_addr, func_p->end_ea, FC_NOEXT);
+    assert(layout_chart.node_qty() == graph->node_qty());
+  }
 
   // Add the blocks
   for (int i = 0; i < flow_chart.node_qty(); ++i) {
@@ -206,8 +226,10 @@ void Function::ExportBody(func_t* func_p) {
     // Push block and position
     Block tmp_block(block.start_ea, block.end_ea,
                     RetrieveBlockType(flow_chart.calc_block_type(i)));
-    if (graph_layout) {
-      const point_t& node_point = graph->nodes[i].center();
+
+    int node = graph_layout ? NodeContaining(layout_chart, block.start_ea) : -1;
+    if (node >= 0) {
+      const point_t& node_point = graph->nodes[node].center();
       Position pos{Quokka_Function_Position_PositionType_CENTER, node_point.x,
                    node_point.y};
       this->blocks.push_back({std::move(tmp_block), std::move(pos)});
