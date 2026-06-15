@@ -186,6 +186,13 @@ static void AttachSymbolLinks(std::vector<const Reference*>& xrefs_from,
 
       // It's not ok to lose xrefs on real types
       assert(false && "Found a xref to a type that has not been exported!");
+
+      // The assert is compiled out in release, so drop the xref here instead
+      // of falling through to dereference the end iterator below (segfault).
+      QLOGE << absl::StrFormat(
+          "Dropping xref from 0x%08llx to unexported type 0x%08llx", address,
+          xref.to);
+      continue;
     }
 
     // TID xrefs are always !iscode, so insn is never needed
