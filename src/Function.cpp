@@ -35,6 +35,7 @@
 #include <loader.hpp>
 #include <nalt.hpp>
 #include <typeinf.hpp>
+#include <xref.hpp>
 #ifdef HAS_HEXRAYS
 #include <hexrays.hpp>
 #endif
@@ -74,6 +75,34 @@ static int NodeContaining(const qflow_chart_t& chart, ea_t ea) {
       return i;
   }
   return -1;
+}
+
+// True iff the instruction at `insn_ea` leaves only by falling through to
+// `next_ea` (fl_F) with no jump/call flow. IDA's qflow_chart starts a block at
+// any referenced/labeled head (incl. data/offset refs into code); Ghidra's
+// SimpleBlockModel splits only at flow targets, so such a boundary is an
+// IDA-only artifact. Calls keep their boundary, preserving FC_CALL_ENDS.
+static bool EndsWithFallthroughOnly(ea_t insn_ea, ea_t next_ea) {
+  xrefblk_t xref;
+  bool falls_through = false;
+  for (bool ok = xref.first_from(insn_ea, XREF_ALL); ok; ok = xref.next_from()) {
+    if (!xref.iscode)
+      continue;
+    switch (xref.type) {
+      case fl_F:
+        if (xref.to == next_ea)
+          falls_through = true;
+        break;
+      case fl_JN:
+      case fl_JF:
+      case fl_CN:
+      case fl_CF:
+        return false;
+      default:
+        break;
+    }
+  }
+  return falls_through;
 }
 
 Function::Function(func_t* func_p) {
@@ -215,19 +244,60 @@ void Function::ExportBody(func_t* func_p) {
     assert(layout_chart.node_qty() == graph->node_qty());
   }
 
-  // Add the blocks
-  for (int i = 0; i < flow_chart.node_qty(); ++i) {
+  const int n = flow_chart.node_qty();
+
+  // Fold every block reached purely by fall-through back into its predecessor
+  // so boundaries remain only at flow targets, chunk entries and unreachable
+  // heads -- the Ghidra SimpleBlockModel layout rather than IDA's finer one.
+  std::vector<int> merge_into(n, -1);
+  for (int i = 0; i < n; ++i) {
     const qbasic_block_t& block = flow_chart.blocks[i];
+    if (block.pred.size() != 1)
+      continue;
+    int pred = block.pred[0];
+    const qbasic_block_t& pred_block = flow_chart.blocks[pred];
+    if (pred_block.end_ea != block.start_ea)
+      continue;
+    ea_t last = prev_head(pred_block.end_ea, pred_block.start_ea);
+    if (last != BADADDR && EndsWithFallthroughOnly(last, block.start_ea))
+      merge_into[i] = pred;
+  }
 
-    // Sanity checks. Never trust IDA
-    assert(!block.empty() && block.start_ea != BADADDR &&
-           block.end_ea != BADADDR && block.start_ea < block.end_ea);
+  std::vector<int> root(n);
+  std::vector<bool> is_predecessor(n, false);
+  for (int i = 0; i < n; ++i) {
+    int r = i;
+    while (merge_into[r] != -1)
+      r = merge_into[r];
+    root[i] = r;
+    if (merge_into[i] != -1)
+      is_predecessor[merge_into[i]] = true;
+  }
 
-    // Push block and position
-    Block tmp_block(block.start_ea, block.end_ea,
-                    RetrieveBlockType(flow_chart.calc_block_type(i)));
+  std::vector<int> out_index(n, -1);
+  std::vector<int> terminal(n, -1);
+  int out_qty = 0;
+  for (int i = 0; i < n; ++i) {
+    if (root[i] == i)
+      out_index[i] = out_qty++;
+    if (!is_predecessor[i])
+      terminal[root[i]] = i;
+  }
 
-    int node = graph_layout ? NodeContaining(layout_chart, block.start_ea) : -1;
+  this->blocks.reserve(out_qty);
+  for (int i = 0; i < n; ++i) {
+    if (root[i] != i)
+      continue;
+    const qbasic_block_t& head = flow_chart.blocks[i];
+    const qbasic_block_t& tail = flow_chart.blocks[terminal[i]];
+
+    assert(head.start_ea != BADADDR && tail.end_ea != BADADDR &&
+           head.start_ea < tail.end_ea);
+
+    Block tmp_block(head.start_ea, tail.end_ea,
+                    RetrieveBlockType(flow_chart.calc_block_type(terminal[i])));
+
+    int node = graph_layout ? NodeContaining(layout_chart, head.start_ea) : -1;
     if (node >= 0) {
       const point_t& node_point = graph->nodes[node].center();
       Position pos{Quokka_Function_Position_PositionType_CENTER, node_point.x,
@@ -238,13 +308,20 @@ void Function::ExportBody(func_t* func_p) {
     }
   }
 
-  // Add the edges. By construction, IDA flowchart indices are the same as
-  // ours
-  for (int i = 0; i < flow_chart.node_qty(); ++i) {
-    const auto& succ = flow_chart.blocks[i].succ;
-    for (int j : succ) {
-      this->edges.emplace_back(GetEdgeType(succ.size()), i, j);
+  for (int i = 0; i < n; ++i) {
+    if (root[i] != i)
+      continue;
+    int src = out_index[i];
+    std::vector<int> targets;
+    for (int succ : flow_chart.blocks[terminal[i]].succ) {
+      int dst = out_index[root[succ]];
+      if (dst != src &&
+          std::find(targets.begin(), targets.end(), dst) == targets.end())
+        targets.push_back(dst);
     }
+    Quokka::EdgeType edge_type = GetEdgeType(targets.size());
+    for (int dst : targets)
+      this->edges.emplace_back(edge_type, src, dst);
   }
 
   // If exporting decompiled code is enabled export function decompiled code
