@@ -222,7 +222,13 @@ if(APPLE)
 elseif(UNIX)
   set(IdaSdk_PLATFORM __LINUX__)
 
-  _ida_get_libpath_suffixes(_ida64_suffixes "x64_linux_gcc_64")
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|armv8)")
+    set(_ida_linux_arch "arm64")
+  else()
+    set(_ida_linux_arch "x64")
+  endif()
+
+  _ida_get_libpath_suffixes(_ida64_suffixes "${_ida_linux_arch}_linux_gcc_64")
 
   find_path(IdaSdk_LIBPATH64 libida64.so
     PATHS "${IdaSdk_DIR}/lib" PATH_SUFFIXES ${_ida64_suffixes}
@@ -250,7 +256,7 @@ elseif(UNIX)
     IMPORTED_LOCATION ${IdaSdk_FINAL_LIBPATH}
   )
 
-  _ida_get_libpath_suffixes(_ida32_suffixes "x64_linux_gcc_32")
+  _ida_get_libpath_suffixes(_ida32_suffixes "${_ida_linux_arch}_linux_gcc_32")
   find_path(IdaSdk_LIBPATH32 libida.so
     PATHS "${IdaSdk_DIR}/lib" PATH_SUFFIXES ${_ida32_suffixes}
     NO_DEFAULT_PATH
