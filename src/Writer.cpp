@@ -379,9 +379,15 @@ static void WriteCompositeTypes(Quokka* proto) {
       // If it is not base type
       if (member.target_tuid.has_value()) {
         auto target_type = data_types.find_by_tuid(*member.target_tuid);
-        assert(target_type != data_types.end());  // We should never have a miss
-        proto_member->set_type_index(
-            UpcastVariant<ProtoHelper>(target_type->second).proto_index);
+        if (target_type == data_types.end()) {
+          QLOGE << absl::StrFormat(
+              "Member '%s' references unknown type 0x%x. Marking it as TYPE_UNK",
+              member.name, member.target_tuid->tid);
+          proto_member->set_type_index(ToProtoBaseType(TYPE_UNK));
+        } else {
+          proto_member->set_type_index(
+              UpcastVariant<ProtoHelper>(target_type->second).proto_index);
+        }
       } else {
         proto_member->set_type_index(ToProtoBaseType(member.type));
       }
@@ -404,11 +410,18 @@ static void WriteCompositeTypes(Quokka* proto) {
       proto_composite_type->set_element_type_idx(
           ToProtoBaseType(std::get<BaseType>(*composite.element_type)));
     } else {
-      auto inner_type = data_types.find_by_tuid(
-          std::get<type_uid_t>(*composite.element_type));
-      assert(inner_type != data_types.end());
-      proto_composite_type->set_element_type_idx(
-          UpcastVariant<ProtoHelper>(inner_type->second).proto_index);
+      auto element_tuid = std::get<type_uid_t>(*composite.element_type);
+      auto inner_type = data_types.find_by_tuid(element_tuid);
+      if (inner_type == data_types.end()) {
+        QLOGE << absl::StrFormat(
+            "Type '%s' references unknown element type 0x%x. Marking it as "
+            "TYPE_UNK",
+            composite.name, element_tuid.tid);
+        proto_composite_type->set_element_type_idx(ToProtoBaseType(TYPE_UNK));
+      } else {
+        proto_composite_type->set_element_type_idx(
+            UpcastVariant<ProtoHelper>(inner_type->second).proto_index);
+      }
     }
   };
 
@@ -723,9 +736,15 @@ void WriteData(Quokka* proto, SetBucket<Data>& data_bucket) {
     proto_data->set_file_offset(data.file_offset);
     if (data.target_tuid.has_value()) {
       auto it = data_types.find_by_tuid(*data.target_tuid);
-      assert(it != data_types.end());  // Huge problem
-      proto_data->set_type_index(
-          UpcastVariant<ProtoHelper>(it->second).proto_index);
+      if (it == data_types.end()) {
+        QLOGE << absl::StrFormat(
+            "Data at 0x%x references unknown type 0x%x. Marking it as TYPE_UNK",
+            data.addr, data.target_tuid->tid);
+        proto_data->set_type_index(ToProtoBaseType(TYPE_UNK));
+      } else {
+        proto_data->set_type_index(
+            UpcastVariant<ProtoHelper>(it->second).proto_index);
+      }
     } else {
       proto_data->set_type_index(ToProtoBaseType(data.base_type));
     }
